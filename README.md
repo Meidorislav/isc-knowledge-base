@@ -30,6 +30,8 @@ uv run --locked python -m isc_knowledge_base.postgres_import \
 
 The benchmark accepts a custom directory containing `corpus/` and `questions.json` as its first argument.
 
+To train with overlapping character n-grams, set `ENCODER_CHAR_NGRAMS=3-6` in `.env` or pass `--char-ngrams 3-6` to the benchmark. Use `3` for trigrams or `word` for whole words. The CLI overrides `.env`. The checkpoint stores the tokenizer settings for indexing and search.
+
 Search the demo project with the same checkpoint. The JSON results include the fragment text, score, and source lines.
 
 ```sh

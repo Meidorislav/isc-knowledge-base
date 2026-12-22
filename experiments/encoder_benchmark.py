@@ -1,4 +1,4 @@
-"""Compare a word embedding encoder before and after training on sample policies."""
+"""Compare a mean-pooling encoder before and after training on sample policies."""
 
 import argparse
 from dataclasses import dataclass
@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 
 from encoder_scoring import train_step
 from isc_knowledge_base.encoder import (
+    CharNgramRange,
     WordMeanEncoder,
     format_fragment_text,
     mean_pool,
@@ -86,6 +87,10 @@ def main() -> None:
         help="corpus and questions directory (defaults to the bundled synthetic fixture)",
     )
     parser.add_argument(
+        "--char-ngrams", default=os.getenv("ENCODER_CHAR_NGRAMS", "word"),
+        help="character n-gram size (3), range (3-6), or word (ENCODER_CHAR_NGRAMS)",
+    )
+    parser.add_argument(
         "--embedding-dim", type=int, default=os.getenv("ENCODER_EMBEDDING_DIM", "32"),
         help="number of coordinates per token vector (ENCODER_EMBEDDING_DIM)",
     )
@@ -109,6 +114,10 @@ def main() -> None:
         "--model-out", type=Path, help="save the trained encoder to an NPZ checkpoint",
     )
     args = parser.parse_args()
+    try:
+        char_ngrams = None if args.char_ngrams == "word" else CharNgramRange.parse(args.char_ngrams)
+    except ValueError as error:
+        parser.error(str(error))
     if args.embedding_dim <= 0:
         parser.error("--embedding-dim must be positive")
     if args.epochs < 0:
@@ -132,30 +141,37 @@ def main() -> None:
     train = [question for question in questions if question.section_index not in test_indices]
     test = [question for question in questions if question.section_index in test_indices]
 
-    vocabulary = {word for section in sections for word in tokenize(section)}
-    vocabulary.update(word for question in train for word in tokenize(question.text))
-    words = sorted(vocabulary)
-    word_ids = {word: index for index, word in enumerate(words)}
+    vocabulary = {
+        token for section in sections for token in tokenize(section, char_ngrams=char_ngrams)
+    }
+    vocabulary.update(
+        token for question in train for token in tokenize(question.text, char_ngrams=char_ngrams)
+    )
+    tokens = sorted(vocabulary)
+    token_ids = {token: index for index, token in enumerate(tokens)}
 
-    section_tokens = [token_indices(section, word_ids) for section in sections]
+    section_tokens = [token_indices(section, token_ids, char_ngrams=char_ngrams) for section in sections]
     train_tokens = [
-        (token_indices(question.text, word_ids), question.section_index) for question in train
+        (token_indices(question.text, token_ids, char_ngrams=char_ngrams), question.section_index)
+        for question in train
     ]
     test_tokens = [
-        (token_indices(question.text, word_ids), question.section_index) for question in test
+        (token_indices(question.text, token_ids, char_ngrams=char_ngrams), question.section_index)
+        for question in test
     ]
 
-    section_words = [set(tokens) for tokens in section_tokens]
+    # Keep the same negative examples across tokenization settings.
+    section_words = [set(tokenize(section)) for section in sections]
     triplets = []
-    for tokens, correct_index in train_tokens:
-        query_words = set(tokens)
+    for question, (query_tokens, correct_index) in zip(train, train_tokens, strict=True):
+        query_words = set(tokenize(question.text))
         negative_index = max(
             (index for index in range(len(sections)) if index != correct_index),
             key=lambda index: len(query_words & section_words[index]),
         )
-        triplets.append((tokens, section_tokens[correct_index], section_tokens[negative_index]))
+        triplets.append((query_tokens, section_tokens[correct_index], section_tokens[negative_index]))
 
-    embeddings = rng.normal(0.0, 0.1, size=(len(word_ids), args.embedding_dim))
+    embeddings = rng.normal(0.0, 0.1, size=(len(tokens), args.embedding_dim))
     initial_train = ranks_for_questions(embeddings, section_tokens, train_tokens)
     initial_test = ranks_for_questions(embeddings, section_tokens, test_tokens)
 
@@ -173,6 +189,7 @@ def main() -> None:
 
     final_train = ranks_for_questions(embeddings, section_tokens, train_tokens)
     final_test = ranks_for_questions(embeddings, section_tokens, test_tokens)
+    print(f"Токенизация: {char_ngrams or 'целые слова'}. Размер словаря: {len(tokens)}.")
     print(f"Фрагментов: {len(sections)}. Вопросов для обучения: {len(train)}, для проверки: {len(test)}.")
     print(f"Вопросов вне базы, пропущенных в эксперименте: {without_answer}.")
     print_metrics("Обучающие вопросы до обучения", initial_train)
@@ -184,7 +201,7 @@ def main() -> None:
         print(f"{before or '—':>2} → {after or '—':<2}  {question.text}")
 
     if args.model_out is not None:
-        WordMeanEncoder(words, embeddings).save(args.model_out)
+        WordMeanEncoder(tokens, embeddings, char_ngrams=char_ngrams).save(args.model_out)
 
 
 if __name__ == "__main__":
